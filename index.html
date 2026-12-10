@@ -1,0 +1,305 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PSTATE Manager</title>
+<link rel="manifest" href="manifest.webmanifest"><meta name="theme-color" content="#3d5a2a"><link rel="icon" href="icon-192.png"><link rel="apple-touch-icon" href="icon-192.png">
+<style>
+:root{--bg:#eceee8;--card:#fbfbf8;--ink:#1c2318;--mut:#5d6657;--ln:#cfd4c6;--ac:#3d5a2a;--bad:#a8321f;--warn:#8a5d00}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}
+header{background:var(--ac);color:#fff;padding:10px 14px;display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;justify-content:space-between}
+header b{font-size:17px}header input{padding:5px 8px;border:0;border-radius:4px}
+nav{display:flex;overflow-x:auto;background:#2c4220}nav button{flex:none;background:none;border:0;color:#cfdcc4;padding:10px 14px;font:inherit;cursor:pointer;border-bottom:3px solid transparent}
+nav button.on{color:#fff;border-color:#e3c76a}
+main{max-width:980px;margin:0 auto;padding:12px}
+.card{background:var(--card);border:1px solid var(--ln);border-radius:6px;padding:12px;margin-bottom:12px}
+.card h3{margin:0 0 8px;font-size:16px}
+.g3{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin-bottom:12px}
+.g3 .card{margin:0}.g3 small{color:var(--mut);display:block}.g3 strong{font-size:28px}
+.ok strong{color:var(--ac)}.bad strong{color:var(--bad)}
+.bar{display:grid;grid-template-columns:34px 1fr 54px;gap:8px;align-items:center;margin:4px 0}
+.bar i{height:10px;background:#e1e5da;border-radius:5px;overflow:hidden}.bar u{display:block;height:100%;background:var(--ac)}.bar span{text-align:right}
+button.b,label.b{background:var(--ac);color:#fff;border:0;border-radius:4px;padding:7px 12px;font:inherit;cursor:pointer;display:inline-block}
+button.b.s{background:#fff;color:var(--ink);border:1px solid var(--ln)}button.b.d{background:var(--bad)}
+input,select,textarea{font:inherit;padding:6px 8px;border:1px solid var(--ln);border-radius:4px;background:#fff;max-width:100%}
+textarea{width:100%;min-height:110px}
+table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:5px 6px;border-bottom:1px solid var(--ln);vertical-align:middle}
+.sc{overflow-x:auto}.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:6px 0}
+pre{background:#fff;border:1px solid var(--ln);padding:10px;border-radius:4px;overflow:auto;font:13px/1.4 ui-monospace,Menlo,Consolas,monospace;white-space:pre-wrap}
+.w{color:var(--warn)}.e{color:var(--bad)}.m{color:var(--mut)}
+.chip{display:inline-block;margin:2px;padding:2px 8px;border:1px solid var(--ln);border-radius:10px;background:#fff;cursor:pointer;font-size:13px}
+.chip.off{text-decoration:line-through;color:var(--mut);background:#eee}
+#toast{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);background:#222;color:#fff;padding:8px 14px;border-radius:6px;display:none;z-index:9}
+:focus-visible{outline:2px solid #e3c76a;outline-offset:1px}
+</style></head><body>
+<header><b id="ttl"></b><span><select id="bsel" aria-label="Batch" onchange="switchB(this.value)"></select> <button class="b s" onclick="newB()">New batch</button> <input type="date" id="dt" onchange="setD(this.value)"> <button class="b s" onclick="D=today();render()">Today</button></span></header>
+<nav id="nav"></nav><main id="main"></main><div id="toast"></div>
+<script>
+const TY={P:'Present',RS:'Report Sick',MA:'Medical Appointment',MC:'Medical Leave',LV:'Leave',OT:'Others',RTU:'Reporting to Unit',OFF:'Off',SDL:'SDL',BL:'Block Leave',UNC:'Uncontactable',LATE:'Late',BO:'Booked Out',PEND:'MC ended, return unconfirmed'};
+const REP=[['RS','REPORT SICK'],['MA','MEDICAL APPOINTMENT'],['MC','MEDICAL LEAVE'],['LV','LEAVE'],['OT','OTHERS'],['RTU','REPORTING TO UNIT'],['OFF','OFF'],['SDL','SDL'],['BL','BLOCK LEAVE'],['UNC','UNCONTACTABLE'],['LATE','LATE']];
+const CARRY=['LV','OT','RTU','OFF','SDL','BL','UNC','RS'];
+const RT={M:'MUSLIM',NM:'NON-MUSLIM',FA:'FA',VC:'VC',VI:'VI'};
+const MEAL={b:'BREAKFAST',l:'LUNCH',d:'DINNER'};
+const RULES=[['DNI',/DID NOT INPRO|\bDNI\b/],['BO',/BOOKED OUT/],['BL',/BLOCK LEAVE/],['LV',/\bLEAVE\b/],['RTU',/REPORTING TO UNIT|\bRTU\b/],['OFF',/\bOFF\b/],['SDL',/\bSDL\b/],['UNC',/UNCONTACT/],['LATE',/\bLATE\b/],['RS',/\bRS[OI]?\b|REPORT(ING)? SICK/],['MC',/\bMC\b/],['MA',/\bMA\b|APPT|APPOINTMENT|@\s*\d{4}\s*HRS/],['P',/\b(PRESENT|ARRIVED)\b/],['OT',/\bOTHERS?\b/]];
+const $=s=>document.querySelector(s),p2=n=>String(n).padStart(2,'0');
+const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+function toast(m){const t=$('#toast');t.textContent=m;t.style.display='block';clearTimeout(toast.h);toast.h=setTimeout(()=>t.style.display='none',2600)}
+/* ---- dates (DDMMYY strings, Singapore time) ---- */
+const key=d=>d.slice(4)+d.slice(2,4)+d.slice(0,2);
+const toDate=d=>new Date(Date.UTC(2000+ +d.slice(4),+d.slice(2,4)-1,+d.slice(0,2)));
+const fmt=x=>p2(x.getUTCDate())+p2(x.getUTCMonth()+1)+p2(x.getUTCFullYear()%100);
+const addDays=(d,n)=>fmt(new Date(toDate(d).getTime()+n*864e5));
+const nd=(s,e)=>Math.round((toDate(e)-toDate(s))/864e5)+1;
+const sgt=()=>new Date(Date.now()+288e5),today=()=>fmt(sgt()),nowHM=()=>p2(sgt().getUTCHours())+p2(sgt().getUTCMinutes());
+const iso=d=>`20${d.slice(4)}-${d.slice(2,4)}-${d.slice(0,2)}`,fromIso=v=>v?v.slice(8,10)+v.slice(5,7)+v.slice(2,4):today();
+const ok6=x=>/^\d{6}$/.test(x)&&+x.slice(2,4)>=1&&+x.slice(2,4)<=12&&+x.slice(0,2)>=1&&+x.slice(0,2)<=31;
+/* ---- storage ---- */
+const init=()=>({set:{plt:'4',batch:'65/26',secs:6,pend:'absent',stayEat:{b:1,l:1,d:1}},tr:[],days:{},mcs:[],snaps:[]});
+let ROOT=null,S;try{ROOT=JSON.parse(localStorage.getItem('pstate2'))}catch(e){}
+if(!ROOT||!ROOT.list){let old=null;try{old=JSON.parse(localStorage.getItem('pstate1'))}catch(e){}ROOT={cur:'b1',list:{b1:old||init()}}}
+Object.values(ROOT.list).forEach(b=>b.set.secs=b.set.secs||6);
+if(!ROOT.list[ROOT.cur])ROOT.cur=Object.keys(ROOT.list)[0];
+S=ROOT.list[ROOT.cur];
+const save=()=>{try{localStorage.setItem('pstate2',JSON.stringify(ROOT))}catch(e){toast('Could not save to browser storage')}};
+let D=today(),tab='Dashboard',P=[],q='';
+const tr=id=>S.tr.find(t=>t.id==id);
+const chk4=id=>!/^\d{4}$/.test(id)?'4D number must be exactly 4 digits':id[0]!=S.set.plt?`First digit must be the platoon number (${S.set.plt})`:(+id[1]<1||+id[1]>S.set.secs)?`Second digit must be a section from 1 to ${S.set.secs}`:id.slice(2)=='00'?'Last two digits must be 01 to 99':'';
+function d4(el){let v=el.value.replace(/\D/g,'').slice(0,4),m='';
+ if(v[0]&&v[0]!=S.set.plt){m=`First digit must be the platoon number (${S.set.plt})`;v=''}
+ else if(v[1]&&(+v[1]<1||+v[1]>S.set.secs)){m=`Section must be 1 to ${S.set.secs}`;v=v.slice(0,1)}
+ else if(v.length==4&&v.slice(2)=='00'){m='Last two digits must be 01 to 99';v=v.slice(0,3)}
+ if(m)toast(m);el.value=v}
+const I4='inputmode="numeric" maxlength="4" autocomplete="off" oninput="d4(this)"';
+function setD(v){const d=fromIso(v);if(key(d)>key(today())){toast('You cannot select a date after today');return render()}D=d;render()}
+function switchB(id){ROOT.cur=id;S=ROOT.list[id];P=[];q='';save();render()}
+function newB(){const b=prompt('Batch name (for example 66/26)');if(!b||!b.trim())return;
+ const p=(prompt('Platoon number (1 to 9)',S.set.plt)||'').trim();if(!/^[1-9]$/.test(p))return toast('Platoon must be a single digit 1 to 9');
+ const n=(prompt('Number of sections (1 to 9)','6')||'').trim();if(!/^[1-9]$/.test(n))return toast('Sections must be 1 to 9');
+ const id='b'+Date.now(),x=init();x.set.batch=b.trim();x.set.plt=p;x.set.secs=+n;ROOT.list[id]=x;switchB(id)}
+function delB(){if(Object.keys(ROOT.list).length<2)return toast('Keep at least one batch');if(!confirm(`Delete batch ${S.set.batch} and all its data?`))return;delete ROOT.list[ROOT.cur];switchB(Object.keys(ROOT.list)[0])}
+function eraseB(){if(!confirm('Erase all trainees and records of this batch?'))return;const st=S.set;S=ROOT.list[ROOT.cur]=init();S.set=st;save();render()}
+function restoreB(t){if(!confirm('Restoring replaces the data in this browser. Continue?'))return;
+ try{const j=JSON.parse(t);if(j.list)ROOT=j;else if(j.tr)ROOT.list[ROOT.cur]=Object.assign(init(),j);else throw 0;
+ Object.values(ROOT.list).forEach(b=>b.set.secs=b.set.secs||6);if(!ROOT.list[ROOT.cur])ROOT.cur=Object.keys(ROOT.list)[0];S=ROOT.list[ROOT.cur];save();render();toast('Restored')}catch(e){toast('Not a valid backup file')}}
+function setPlt(v){v=v.trim();if(!/^[1-9]$/.test(v)){toast('Platoon must be 1 to 9');return render()}S.set.plt=v;save();render()}
+function setSecs(v){const n=+v,mx=Math.max(0,...S.tr.map(t=>+t.id[1]));if(!(n>=1&&n<=9)||n<mx){toast(`Sections must be between ${Math.max(1,mx)} and 9 (a trainee is already in section ${mx})`);return render()}S.set.secs=n;save();render()}
+function insEx(){const p=S.set.plt;$('#paste').value=`RSO\n${p}111\n${p}112\n\nMC (${D}-${addDays(D,1)})\n${p}101\n\n${p}205 - UNIVERSAL DENTAL SURGERY @ 0930HRS\n${p}401 LATE ETA 0830HRS`}
+function day(d){if(S.days[d])return S.days[d];const prev=Object.keys(S.days).filter(k=>key(k)<key(d)).sort((a,b)=>key(a)<key(b)?-1:1).pop(),e={};
+ if(prev)for(const[id,v]of Object.entries(S.days[prev].e))if(CARRY.includes(v.t)&&!v.back)e[id]={...v};
+ return{e,meal:{},stay:{},upd:''}}
+const W=d=>S.days[d]||(S.days[d]=day(d));
+const upd=d=>(S.days[d]&&S.days[d].upd)||nowHM();
+/* ---- status logic ---- */
+function st(id,d){const e=day(d).e[id],M=S.mcs.filter(m=>m.id==id),m=M.find(m=>key(m.s)<=key(d)&&key(d)<=key(m.e));
+ if(e&&e.t=='RS'&&!e.back){const rel=M.filter(x=>key(x.e)>=key(e.d||'000000')),a=rel.find(x=>key(x.s)<=key(d)&&key(d)<=key(x.e)),pe=rel.filter(x=>key(x.e)<key(d)).sort((x,y)=>key(y.e)<key(x.e)?-1:1)[0];
+  if(a)return{t:'MC',s:a.s,e:a.e};if(pe)return{t:'PEND',e:pe.e}}
+ if(e)return e;
+ if(m)return{t:'MC',s:m.s,e:m.e};const p=M.find(x=>{const g=nd(x.e,d)-1;return g>=1&&g<=3&&!Object.keys(S.days).some(k=>key(k)>key(x.e)&&key(k)<key(d)&&S.days[k].e[id])});if(p)return{t:'PEND',e:p.e};return{t:'P'}}
+const isAbs=x=>x.back||x.t=='P'?false:x.t=='PEND'?S.set.pend=='absent':true;
+function calc(d){const R={tot:0,pres:0,sec:{},by:{},dni:[],pend:[]};
+ for(const t of S.tr.slice().sort((a,b)=>a.id<b.id?-1:1)){
+  if(!t.inpro){R.dni.push(t.id);continue}
+  const k=t.id[1];R.sec[k]=R.sec[k]||[0,0];R.sec[k][1]++;R.tot++;
+  const x={...st(t.id,d),id:t.id};if(x.t=='PEND')R.pend.push(x);
+  if(isAbs(x))(R.by[x.t]=R.by[x.t]||[]).push(x);else{R.pres++;R.sec[k][0]++}}
+ return R}
+function pendMC(d){return S.tr.filter(t=>{if(!t.inpro)return false;const x=st(t.id,d);return x.t=='RS'&&!x.back&&!S.mcs.some(m=>m.id==t.id&&key(m.e)>=key(d))}).map(t=>t.id)}
+function warns(d){const R=calc(d),w=[],sum=Object.values(R.sec).reduce((a,v)=>a+v[0],0),ab=Object.values(R.by).reduce((a,v)=>a+v.length,0);
+ if(sum!=R.pres)w.push(`Section present total (${sum}) does not match platoon present (${R.pres})`);
+ if(R.pres+ab!=R.tot)w.push(`Present + absent (${R.pres+ab}) does not match total strength (${R.tot})`);
+ Object.keys(day(d).e).forEach(id=>{const t=tr(id);if(!t)w.push(`${id} has a status but is not in the Trainee Database`);else if(!t.inpro)w.push(`${id} did not inpro but has a status entry`)});
+ R.pend.forEach(x=>w.push(`${x.id}: MC ended ${x.e}. Confirm return in PSTATE`));
+ const p=pendMC(d);if(p.length)w.push(`Pending MC upload: ${p.join(', ')}`);
+ return w}
+/* ---- reports ---- */
+function ln(x){switch(x.t){case'RS':return x.id;case'MA':return x.loc?`${x.id} - ${x.loc} @ ${x.time||'????'}HRS`:`${x.id} - ${x.time||'????'}HRS`;
+ case'MC':{const k=nd(x.s,x.e);return`${x.id} - ${k} DAY${k>1?'S':''} MC (${x.s}-${x.e})`}
+ case'LATE':return`${x.id} - ETA ${x.eta||'????'}HRS`;case'PEND':return`${x.id} - MC ENDED ${x.e}, RETURN NOT CONFIRMED`;
+ default:return x.id+(x.note?' - '+x.note:'')}}
+const hd=()=>`PLATOON ${S.set.plt} BATCH ${S.set.batch}`,ft=d=>`UPDATED AS OF ${d} @ ${upd(d)} HRS`;
+function report(d){const R=calc(d),L=[hd(),`DATE ${d}`,`TOTAL STRENGTH - ${R.tot}`];
+ Object.keys(R.sec).sort().forEach(k=>L.push(`S${k} - ${R.sec[k][0]}/${R.sec[k][1]}`));
+ L.push(`PRESENT - ${R.pres}`,'BOOKED OUT');(R.by.BO||[]).forEach(x=>L.push(ln(x)));
+ const g=(a,title)=>{L.push(title+(a.length?` - ${p2(a.length)}`:''));a.forEach(x=>L.push(ln(x)))};
+ REP.forEach(([t,title])=>g(t=='OT'?[...(R.by.OT||[]),...(R.by.PEND||[])]:(R.by[t]||[]),title));
+ g(R.dni.map(id=>({t:'RS',id})),'DID NOT INPRO');L.push('(DOES NOT COUNT INTO TOTAL STRENGTH)','—————————————',ft(d));return L.join('\n')}
+function stayOf(t,d){const o=day(d).stay[t.id];if(o)return o;return isAbs(st(t.id,d))?'OTH':t.stay}
+function eatDef(t,m,d){let e=!isAbs(st(t.id,d));const o=day(d).stay[t.id]||t.stay;if(e&&o=='OUT'&&!S.set.stayEat[m])e=false;return e}
+function rat(d){const o={b:{},l:{},d:{}},ov=day(d).meal;
+ for(const t of S.tr.filter(t=>t.inpro).sort((a,b)=>a.id<b.id?-1:1))for(const m in MEAL){
+  const e=ov[t.id+m]!=null?!!ov[t.id+m]:eatDef(t,m,d);const k=m!='l'&&t.ration=='NM'?'M':t.ration;(o[m][k]=o[m][k]||[]).push([t.id,e])}
+ return o}
+function ratReport(d){return['b','l','d'].map(m=>MEAL[m]+'\n'+mealText(d,m)).join('\n\n')}
+function mealText(d,m){const o=rat(d)[m],ty=m=='l'?['NM','M','FA','VC','VI']:['M','FA','VC','VI'];return[`PLT ${S.set.plt}`,...ty.map(r=>`${r}: ${(o[r]||[]).filter(x=>x[1]).length}`)].join('\n')}
+function stayReport(d){const c={IN:0,OUT:0,OTH:0},T=S.tr.filter(t=>t.inpro);T.forEach(t=>c[stayOf(t,d)]++);
+ return[hd(),'STAY IN / STAY OUT STATE',`DATE ${d}`,`TOTAL STRENGTH - ${T.length}`,`STAY IN - ${c.IN}`,`STAY OUT - ${c.OUT}`,`OTHERS / ABSENT - ${c.OTH}`,ft(d)].join('\n')}
+function cp(t){(navigator.clipboard?navigator.clipboard.writeText(t):Promise.reject()).catch(()=>{const a=document.createElement('textarea');a.value=t;document.body.appendChild(a);a.select();document.execCommand('copy');a.remove()}).finally?.(()=>{});toast('Copied')}
+const cpR=k=>{cp({p:report,r:ratReport,s:stayReport}[k](D));if(k=='p')toast(saveSnap()?'Copied. New version saved to History':'Copied. Same as the latest saved version')};
+function saveSnap(){const t=report(D),f=x=>x.replace(/\nUPDATED AS OF.*$/,''),l=S.snaps.filter(s=>s.d==D).pop();if(l&&f(l.text)==f(t))return false;S.snaps.push({d:D,h:upd(D),text:t});save();return true}
+function snapHtml(){const ds=[...new Set(S.snaps.map(s=>s.d))].sort((a,b)=>key(b)<key(a)?-1:1);
+ return ds.map(d=>{const v=S.snaps.map((s,i)=>({...s,i})).filter(s=>s.d==d).reverse();
+  return`<details><summary><b>${d}</b>: ${v.length} version${v.length>1?'s':''}, final @ ${v[0].h} HRS</summary>${v.map((s,j)=>`<div class="row"><b>${j?'Archive':'Final'}</b> @ ${s.h} HRS <button class="b s" onclick="cp(S.snaps[${s.i}].text)">Copy</button><button class="b s" onclick="D='${d}';tab='PSTATE';render()">Open day</button></div>${j?`<details><summary class="m">Show</summary><pre>${esc(s.text)}</pre></details>`:`<pre>${esc(s.text)}</pre>`}`).join('')}</details>`}).join('')||'<span class="m">None yet. Copying the PSTATE report saves a version automatically.</span>'}
+/* ---- smart text ---- */
+const NF=()=>({t:'',multi:null,note:'',loc:'',time:'',eta:'',s:'',e:''});
+function pf(l,ids){let t=l;ids.forEach(i=>t=t.replace(new RegExp('\\b'+i+'\\b'),''));const u=t.toUpperCase(),ty=[];
+ let w=u;for(const[k,re]of RULES)if(re.test(w)){ty.push(k);if(k=='BL')w=w.replace(/BLOCK LEAVE/,'')}
+ if(ty.includes('MC')&&ty.includes('RS'))ty.splice(ty.indexOf('RS'),1);
+ const f=NF();f.t=ty.length==1?ty[0]:(ty[0]||'');f.multi=ty.length>1?ty:null;
+ const hr=(t.match(/(\d{4})\s*HRS/i)||t.match(/ETA\s*(\d{4})/i)||[])[1]||'';
+ if(f.t=='MC'){const m=t.match(/(\d{6})\s*(?:-|–|to)\s*(\d{6})/i)||t.match(/\((\d{6})\)/);if(m){f.s=m[1];f.e=m[2]||m[1]}}
+ if(f.t=='LATE')f.eta=hr;
+ if(f.t=='MA'){f.time=hr||(t.match(/\b(\d{4})\b/)||[])[1]||'';f.loc=t.split('@')[0].replace(/\bMA\b|APPT|APPOINTMENT/gi,'').replace(/\d{4}\s*(HRS)?/gi,'').replace(/^[\s\-:–]+|[\s\-:–]+$/g,'')}
+ if(f.t=='RS'){const m=u.match(/\bRS[OI]\b/);if(m)f.note=m[0]}
+ return f}
+function parse(txt){const rows=[];let ctx=null;
+ txt.split('\n').forEach(raw=>{const l=raw.replace(/^\[[^\]]*\][^:]*:\s*/,'').trim();
+  if(!l){ctx=null;return}
+  const ids=[...new Set([...l.matchAll(/\b(\d{4})\b(?!\s*HRS)/gi)].map(m=>m[1]).filter(i=>tr(i)||!chk4(i)))],f=pf(l,ids),has=!!(f.t||f.multi);
+  if(ids.length){ids.forEach(id=>rows.push({on:1,id,...(has?f:ctx?ctx.f:NF()),l:has||!ctx?l:ctx.l+' → '+l}));return}
+  let rest=l.replace(/\d{6}/g,'').replace(/\d{4}\s*HRS/gi,'').replace(/ETA\s*\d{4}/gi,'');if(f.t=='MA'&&f.time)rest=rest.replace(f.time,'');
+  if(has&&!/\d{3,}/.test(rest)){ctx={l,f};return}
+  rows.push({on:1,id:'',l,...NF()})});
+ return rows}
+function vet(){const cnt={};P.forEach(r=>cnt[r.id]=(cnt[r.id]||0)+1);
+ P.forEach(r=>{r.iss=[];r.err=0;const E=m=>{r.iss.push(m);r.err=1},Wn=m=>r.iss.push(m);
+  if(!r.id)E('No 4D number found');else if(!tr(r.id))E('Not in Trainee Database');else if(cnt[r.id]>1)E('Duplicate in pasted text');
+  if(!r.t)E('Status not recognised');else if(r.multi)Wn('Several statuses matched: '+r.multi.join(', ')+'. Check the type');
+  if(r.t=='MC'){if(!ok6(r.s)||!ok6(r.e))E('MC dates missing or invalid (DDMMYY)');else if(key(r.s)>key(r.e))E('MC end is before start');
+   else{if(r.s!=D)E(`MC must start on the date you are updating (${D}), but the text says ${r.s}`);const o=S.mcs.find(m=>m.id==r.id&&key(m.s)<=key(r.e)&&key(m.e)>=key(r.s));if(o)Wn(`Overlaps existing MC ${o.s}-${o.e}: earlier days are kept, days from ${r.s} are replaced`)}}
+  if(r.t=='LATE'&&!/^\d{4}$/.test(r.eta))Wn('ETA missing');
+  if(r.t=='MA'&&!/^\d{4}$/.test(r.time))Wn('Appointment time missing (HHMM)');
+  if(r.id&&tr(r.id)&&!['MC','DNI'].includes(r.t)){const x=st(r.id,D);if(x.t!='P'&&x.t!=r.t)Wn(`Currently ${TY[x.t]}, will be replaced`)}
+  if(r.err)r.on=0})}
+function put(r){const o=W(D),id=r.id;
+ if(r.t=='DNI'){tr(id).inpro=false;delete o.e[id];return}
+ if(r.t=='MC'){S.mcs.forEach(m=>{if(m.id==id&&key(m.s)<key(r.s)&&key(m.e)>=key(r.s))m.e=addDays(r.s,-1)});S.mcs=S.mcs.filter(m=>!(m.id==id&&key(m.s)>=key(r.s)&&key(m.s)<=key(r.e)));S.mcs.push({id,s:r.s,e:r.e});delete o.e[id];return}
+ o.e[id]={t:r.t,note:r.note||'',loc:r.loc||'',time:r.time||'',eta:r.eta||'',d:D}}
+function applyP(){let n=0;P.forEach(r=>{if(r.on&&!r.err){put(r);n++}});P=[];save();render();toast(`${n} updated`)}
+function readPaste(){P=parse($('#paste').value);vet();render()}
+function addManual(){const r={on:1,id:$('#mid').value.trim(),t:$('#mt').value,note:$('#mn').value,loc:$('#ml').value,time:$('#mh').value,eta:$('#mh').value,s:$('#ms').value,e:$('#me').value};
+ P=[r];vet();if(r.err){toast(r.iss[0]);P=[];return}applyP()}
+const pv=(i,k,v)=>{P[i][k]=v},pt=(i,v)=>{P[i].t=v;P[i].multi=null;vet();render()};
+const bk=id=>{const e=W(D).e[id];if(e)e.back=!e.back;save();render()},clr=id=>{delete W(D).e[id];save();render()};
+const conf=id=>{W(D).e[id]={t:'P'};save();render()};
+/* ---- trainees / csv ---- */
+function csvRows(txt){const dl=txt.split('\n')[0].includes('\t')?'\t':',',R=[];let f='',row=[],qt=0;
+ for(let i=0;i<txt.length;i++){const c=txt[i];
+  if(qt){if(c=='"'&&txt[i+1]=='"'){f+='"';i++}else if(c=='"')qt=0;else f+=c}
+  else if(c=='"')qt=1;else if(c==dl){row.push(f);f=''}else if(c=='\n'||c=='\r'){if(c=='\r'&&txt[i+1]=='\n')i++;row.push(f);f='';if(row.some(x=>x.trim()))R.push(row);row=[]}else f+=c}
+ row.push(f);if(row.some(x=>x.trim()))R.push(row);return R}
+function nr(x){const u=String(x).toUpperCase().replace(/[^A-Z]/g,'');return{NONMUSLIM:'NM',NM:'NM',MUSLIM:'M',M:'M',FA:'FA',FOODALLERGY:'FA',VC:'VC',VEGETARIANCHINESE:'VC',VI:'VI',VEGETARIANINDIAN:'VI'}[u]||null}
+function importCSV(txt){const R=csvRows(txt);if(!R.length)return toast('Nothing to import');
+ let c={id:0,ration:1,stay:2,inpro:3,remarks:4};
+ if(!/^\d{4}$/.test(R[0][0].trim())){const h=R.shift().map(x=>x.toLowerCase());const f=re=>h.findIndex(x=>re.test(x));c={id:f(/4d|id|number/),ration:f(/ration/),stay:f(/stay/),inpro:f(/inpro/),remarks:f(/remark/)}}
+ let n=0,bad=0,skip=0;
+ R.forEach(r=>{const id=(r[c.id]||'').trim();if(chk4(id)){skip++;return}
+  let t=tr(id);if(!t){t={id,ration:'NM',stay:'IN',inpro:true,remarks:''};S.tr.push(t)}
+  if(c.ration>=0&&r[c.ration]){const v=nr(r[c.ration]);if(v)t.ration=v;else bad++}
+  if(c.stay>=0&&r[c.stay])t.stay=/out/i.test(r[c.stay])?'OUT':'IN';
+  if(c.inpro>=0&&r[c.inpro])t.inpro=!/^(n|no|false|0|x)/i.test(r[c.inpro].trim());
+  if(c.remarks>=0)t.remarks=(r[c.remarks]||'').trim();n++});
+ S.tr.sort((a,b)=>a.id<b.id?-1:1);save();render();toast(`${n} imported${skip?`, ${skip} skipped (invalid 4D for this batch)`:''}${bad?`, ${bad} unknown ration kept as before`:''}`)}
+function dl(name,text,type){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([text],{type}));a.download=name;a.click()}
+function expCSV(){const e=v=>`"${String(v??'').replace(/"/g,'""')}"`;dl('trainees.csv','4D,Section,Ration,Stay,Inpro,Remarks\n'+S.tr.map(t=>[t.id,t.id[1],t.ration,t.stay,t.inpro?'Y':'N',t.remarks].map(e).join(',')).join('\n'),'text/csv')}
+function expDay(){const e=v=>`"${String(v??'').replace(/"/g,'""')}"`,R=calc(D),L=['4D,Status,Detail'];Object.values(R.by).flat().forEach(x=>L.push([x.id,TY[x.t],ln(x)].map(e).join(',')));dl(`pstate-${D}.csv`,L.join('\n'),'text/csv')}
+function addTr(){const id=$('#nid').value.trim();const m=chk4(id);if(m)return toast(m);if(tr(id))return toast('Already exists');
+ S.tr.push({id,ration:$('#nr').value,stay:$('#ns').value,inpro:true,remarks:$('#nm').value});S.tr.sort((a,b)=>a.id<b.id?-1:1);save();render()}
+const setT=(id,k,v)=>{tr(id)[k]=v;save()},delT=id=>{if(confirm('Delete '+id+'?')){S.tr=S.tr.filter(t=>t.id!=id);save();render()}};
+function demo(){if(S.tr.length&&!confirm('Add demo trainees to the existing list?'))return;
+ [13,13,13,14,14,14].slice(0,S.set.secs).forEach((n,s)=>{for(let i=1;i<=n;i++){const id=`${S.set.plt}${s+1}${p2(i)}`,k=+id.slice(1);if(tr(id))continue;
+  S.tr.push({id,ration:k%9==0?'M':k%17==3?'FA':k%23==5?'VC':k%29==7?'VI':'NM',stay:k%5==0?'OUT':'IN',inpro:![S.set.plt+'202',S.set.plt+'213'].includes(id),remarks:''})}});
+ S.tr.sort((a,b)=>a.id<b.id?-1:1);save();render()}
+/* ---- ration / stay actions ---- */
+function tm(id,m){const t=tr(id),o=W(D).meal,cur=o[id+m]!=null?!!o[id+m]:eatDef(t,m,D);if(cur==eatDef(t,m,D))o[id+m]=cur?0:1;else delete o[id+m];save();render()}
+function ts(id){const t=tr(id),o=W(D).stay,n={undefined:'IN',IN:'OUT',OUT:'OTH',OTH:null}[o[id]];if(n)o[id]=n;else delete o[id];save();render()}
+/* ---- mc ---- */
+function addMC(){const id=$('#cid').value.trim(),s=$('#cs').value.trim(),e=$('#ce').value.trim();
+ if(!tr(id))return toast('4D number not in database');if(!ok6(s)||!ok6(e)||key(s)>key(e))return toast('Check dates (DDMMYY)');if(s!=D)return toast(`MC must start on the date you are updating (${D}), not ${s}`);
+ put({id,t:'MC',s,e});save();render()}
+const delMC=i=>{S.mcs.splice(i,1);save();render()};
+/* ---- pages ---- */
+const card=(l,v,c='')=>`<div class="card ${c}"><small>${l}</small><strong>${v}</strong></div>`;
+const rep=(k,txt)=>`<pre>${esc(txt)}</pre><div class="row"><button class="b" onclick="cpR('${k}')">Copy report</button></div>`;
+const upBox=()=>`<div class="row"><label>Updated as of (HHMM) <input size="5" maxlength="4" value="${esc((S.days[D]||{}).upd||'')}" placeholder="${nowHM()}" onchange="W(D).upd=this.value.trim();save();render()"></label></div>`;
+const PG={
+Dashboard(){const R=calc(D),w=warns(D);
+ return`<div class="g3">${card('Total strength',R.tot)}${card('Present',R.pres,'ok')}${card('Absent',R.tot-R.pres,'bad')}</div>
+ <div class="card"><h3>Section strength</h3>${Object.keys(R.sec).sort().map(k=>{const[a,b]=R.sec[k];return`<div class="bar"><b>S${k}</b><i><u style="width:${b?a/b*100:0}%"></u></i><span>${a}/${b}</span></div>`}).join('')||'<span class="m">Import or add trainees to begin.</span>'}</div>
+ <div class="g3">${['RS','MC','MA','LATE','UNC'].map(t=>card(TY[t],(R.by[t]||[]).length)).join('')}${card('Pending MC upload',pendMC(D).length)}</div>
+ <div class="card"><h3>Checks</h3>${w.length?w.map(x=>`<div class="w">⚠ ${esc(x)}</div>`).join(''):'<span class="ok">All counts reconcile.</span>'}</div>
+ ${S.tr.length?'':`<div class="card"><h3>Start here</h3><p>Go to Trainees to import your list, or load fictional demo data to try the app.</p><button class="b" onclick="demo()">Load demo data</button></div>`}`},
+Batch(){const[a,b]=ovRange(),ds=ovDays(),C=ds.map(d=>({d,r:calc(d)}));
+ let h=`<div class="card"><h3>Batch overview</h3><div class="row"><label>From <input type="date" max="${iso(today())}" value="${iso(a)}" onchange="S.set.ovs=fromIso(this.value);save();render()"></label><label>To <input type="date" max="${iso(today())}" value="${iso(b)}" onchange="S.set.ove=fromIso(this.value);save();render()"></label><button class="b s" onclick="delete S.set.ovs;delete S.set.ove;save();render()">Reset</button></div><div class="m">By default the range runs from the first record to the latest recorded day. Only days you have recorded are counted (${ds.length} in this range).</div></div>`;
+ if(!C.length)return h+'<div class="card"><span class="m">No recorded days in this range yet.</span></div>';
+ const n=C.length,mx=Math.max(...C.map(c=>c.r.tot),1),sp=660/n;
+ h+=`<div class="card"><h3>Present strength per day</h3><svg viewBox="0 0 700 190" style="width:100%" role="img" aria-label="Present strength per recorded day">${C.map((c,i)=>{const x=20+i*sp,hh=150*c.r.pres/mx,th=150*c.r.tot/mx;return`<rect x="${x}" y="${160-th}" width="${sp*.8}" height="${th}" fill="#dfe4d6"/><rect x="${x}" y="${160-hh}" width="${sp*.8}" height="${hh}" fill="#3d5a2a"><title>${c.d}: ${c.r.pres}/${c.r.tot}</title></rect>${i%Math.ceil(n/8)==0?`<text x="${x}" y="178" font-size="10" fill="#5d6657">${c.d}</text>`:''}`}).join('')}</svg><div class="m">Dark bar = present, light bar = total strength.</div></div>`;
+ const wk={};C.forEach(c=>{const i=Math.floor((nd(a,c.d)-1)/7),w=wk[i]=wk[i]||{n:0,p:0,t:0,mc:0,rs:0,ma:0,la:0},y=c.r.by;w.n++;w.p+=c.r.pres;w.t+=c.r.tot;w.mc+=(y.MC||[]).length;w.rs+=(y.RS||[]).length;w.ma+=(y.MA||[]).length;w.la+=(y.LATE||[]).length});
+ h+=`<div class="card"><h3>By week</h3><div class="sc"><table><tr><th>Week<th>Days<th>Avg present<th>Avg %<th>MC<th>RS<th>MA<th>Late</tr>${Object.keys(wk).map(i=>{const w=wk[i];return`<tr><td>${+i+1} <span class="m">${addDays(a,i*7)}-${addDays(a,i*7+6)}</span><td>${w.n}<td>${(w.p/w.n).toFixed(1)}<td>${(100*w.p/w.t).toFixed(0)}%<td>${w.mc}<td>${w.rs}<td>${w.ma}<td>${w.la}</tr>`}).join('')}</table></div><div class="m">MC, RS, MA and Late are person-days: the sum of the daily counts in that week.</div></div>`;
+ const R=ovStats(),ids=Object.keys(R).sort((x,y)=>ovSort=='id'?(x<y?-1:1):(R[y][ovSort]-R[x][ovSort])||(x<y?-1:1));
+ return h+`<div class="card"><h3>Per trainee</h3><div class="row"><label>Sort by <select onchange="ovSort=this.value;render()">${[['id','4D'],['mc','MC days'],['rs','Report sick'],['late','Late'],['abs','Absent days']].map(([k,l])=>`<option value="${k}" ${ovSort==k?'selected':''}>${l}</option>`).join('')}</select></label><button class="b s" onclick="expSum()">Export summary CSV</button><button class="b s" onclick="expRange()">Export daily records CSV</button></div>
+ <div class="sc"><table><tr><th>4D<th>MC days<th>RS<th>MA<th>Late<th>Other<th>Absent days</tr>${ids.map(id=>`<tr><td><b>${id}</b><td>${R[id].mc}<td>${R[id].rs}<td>${R[id].ma}<td>${R[id].late}<td>${R[id].oth}<td>${R[id].abs}</tr>`).join('')}</table></div><div class="m">MC days are calendar days inside the range. The other columns count recorded days.</div></div>`},
+PSTATE(){const R=calc(D);
+ let rows=S.tr.filter(t=>t.inpro).map(t=>({...st(t.id,D),id:t.id})).filter(x=>x.t!='P'||x.back);
+ let h=`<div class="card"><h3>Paste WhatsApp text</h3><textarea id="paste" placeholder="4104 RSO&#10;4205 - UNIVERSAL DENTAL SURGERY @ 0930HRS&#10;4101 - 2 DAYS MC (261126-271126)&#10;4401 LATE ETA 0830HRS"></textarea>
+ <div class="m">Grouping: write a status line (for example RSO, or MC (261126-271126)), then one 4D per line underneath. A blank line ends the group. An MC must start on the date you are updating. Several 4D on one line also work.</div><div class="row"><button class="b" onclick="readPaste()">Read text</button><button class="b s" onclick="insEx()">Insert example</button></div></div>`;
+ if(P.length)h+=`<div class="card"><h3>Preview: confirm before updating</h3><div class="sc"><table>${P.map((r,i)=>`<tr><td><input type="checkbox" ${r.on?'checked':''} onchange="P[${i}].on=this.checked"></td><td><b>${esc(r.id||'?')}</b></td>
+ <td><select onchange="pt(${i},this.value)"><option value="">?</option>${Object.keys(TY).filter(k=>k!='PEND').map(k=>`<option value="${k}" ${r.t==k?'selected':''}>${TY[k]}</option>`).join('')}<option value="DNI" ${r.t=='DNI'?'selected':''}>Did Not Inpro</option></select></td>
+ <td>${r.t=='MC'?`<input size=7 placeholder="start" value="${esc(r.s)}" onchange="pv(${i},'s',this.value);vet();render()"> <input size=7 placeholder="end" value="${esc(r.e)}" onchange="pv(${i},'e',this.value);vet();render()">`:''}
+ ${r.t=='MA'?`<input size=14 placeholder="location (optional)" value="${esc(r.loc)}" onchange="pv(${i},'loc',this.value);vet();render()"> <input size=5 placeholder="HHMM" value="${esc(r.time)}" onchange="pv(${i},'time',this.value);vet();render()">`:''}
+ ${r.t=='LATE'?`<input size=5 placeholder="ETA HHMM" value="${esc(r.eta)}" onchange="pv(${i},'eta',this.value);vet();render()">`:''}
+ ${['RS','OT','LV','BO'].includes(r.t)?`<input placeholder="note" value="${esc(r.note)}" onchange="pv(${i},'note',this.value)">`:''}
+ <div class="m">${esc(r.l)}</div>${r.iss.map(m=>`<div class="${r.err?'e':'w'}">${esc(m)}</div>`).join('')}</td></tr>`).join('')}</table></div>
+ <div class="row"><button class="b" onclick="applyP()">Update PSTATE</button><button class="b s" onclick="P=[];render()">Discard</button></div><div class="m">Rows with errors are unticked and will not be applied.</div></div>`;
+ h+=`<div class="card"><h3>Add or change one trainee</h3><div class="row"><input id="mid" size="5" placeholder="4D" ${I4}><select id="mt">${Object.keys(TY).filter(k=>k!='PEND').map(k=>`<option value="${k}">${TY[k]}</option>`).join('')}</select>
+ <input id="ms" size="7" placeholder="MC start" value="${D}"><input id="me" size="7" placeholder="MC end"><input id="ml" size="14" placeholder="appt location (optional)"><input id="mh" size="5" placeholder="HHMM"><input id="mn" size="12" placeholder="note"><button class="b" onclick="addManual()">Save</button></div></div>
+ <div class="card"><h3>Current statuses (${rows.length})</h3><div class="sc"><table>${rows.map(x=>`<tr><td><b>${x.id}</b></td><td>${x.back?'Back in camp: '+TY[x.t]:TY[x.t]}</td><td class="m">${esc(ln(x).replace(x.id+' - ','').replace(x.id,''))}</td><td>
+ ${x.t=='MC'?'<span class="m">edit in MC tab</span>':x.t=='PEND'?`<button class="b s" onclick="conf('${x.id}')">Confirm returned</button>`:`<button class="b s" onclick="bk('${x.id}')">${x.back?'Undo back':'Back in camp'}</button> <button class="b s" onclick="clr('${x.id}')">Clear</button>`}</td></tr>`).join('')||'<tr><td class="m">Everyone is present.</td></tr>'}</table></div></div>`;
+ return h+`<div class="card"><h3>PSTATE report</h3>${upBox()}<pre>${esc(report(D))}</pre><div class="row"><button class="b" onclick="cpR('p')">Copy report</button><span class="m">Copying also saves a version to History. The latest version of the day is the final one.</span><button class="b s" onclick="expDay()">Export CSV</button></div></div>`},
+Ration(){const o=rat(D);
+ return`<div class="card"><h3>Ration state</h3><div class="m">Breakfast and dinner count Muslim and non-Muslim together under M. Lunch lists NM and M separately. Tap an ID to include or exclude that person for one meal.</div></div>`+Object.keys(MEAL).map(m=>{const ty=m=='l'?['NM','M','FA','VC','VI']:['M','FA','VC','VI'];
+  return`<div class="card"><h3>${MEAL[m]}</h3><pre>${esc(mealText(D,m))}</pre><div class="row"><button class="b" onclick="cp(mealText(D,'${m}'))">Copy ${MEAL[m].toLowerCase()}</button></div>${ty.map(r=>{const a=o[m][r]||[];return`<details><summary>${r}: ${a.filter(x=>x[1]).length}/${a.length}</summary>${a.map(([id,e])=>`<span class="chip ${e?'':'off'}" onclick="tm('${id}','${m}')">${id}</span>`).join('')}</details>`}).join('')}</div>`}).join('')},
+'Stay In/Out'(){const T=S.tr.filter(t=>t.inpro),ov=day(D).stay;
+ return`<div class="card"><h3>Stay in / stay out</h3>${upBox()}<pre>${esc(stayReport(D))}</pre><div class="row"><button class="b" onclick="cpR('s')">Copy report</button></div></div>
+ <div class="card"><div class="m">Tap an ID to cycle today only: In, Out, Others, then back to default. Marked * = changed today. The default in the database is not touched.</div>
+ ${['IN','OUT','OTH'].map(k=>`<h3>${{IN:'Stay In',OUT:'Stay Out',OTH:'Others / Absent'}[k]}</h3>${T.filter(t=>stayOf(t,D)==k).map(t=>`<span class="chip" onclick="ts('${t.id}')">${t.id}${ov[t.id]?'*':''}</span>`).join('')}`).join('')}</div>`},
+MC(){const cum={};S.mcs.forEach(m=>cum[m.id]=(cum[m.id]||0)+nd(m.s,m.e));const pm=pendMC(D);
+ return`<div class="card"><h3>Add MC</h3><div class="row"><input id="cid" size="5" placeholder="4D" ${I4}><input id="cs" size="7" placeholder="start DDMMYY" value="${D}"><input id="ce" size="7" placeholder="end DDMMYY"><button class="b" onclick="addMC()">Save MC</button></div></div>
+ <div class="card"><h3>Pending MC upload on ${D}</h3>${pm.length?pm.map(i=>`<span class="chip">${i}</span>`).join(''):'<span class="m">None.</span>'}</div>
+ <div class="card"><h3>MC records</h3><div class="sc"><table><tr><th>4D<th>From<th>To<th>Days<th>Total days<th></tr>${S.mcs.map((m,i)=>[m,i]).sort((a,b)=>a[0].id<b[0].id?-1:key(a[0].s)-key(b[0].s)).map(([m,i])=>`<tr><td>${m.id}<td>${m.s}<td>${m.e}<td>${nd(m.s,m.e)}<td>${cum[m.id]}<td><button class="b s" onclick="delMC(${i})">Delete</button></tr>`).join('')||'<tr><td class="m">No MC records.</td></tr>'}</table></div></div>`},
+Trainees(){return`<div class="card"><h3>Add trainee</h3><div class="row"><input id="nid" size="5" placeholder="4D" ${I4}><select id="nr">${Object.keys(RT).map(k=>`<option value="${k}">${RT[k]}</option>`).join('')}</select><select id="ns"><option>IN</option><option>OUT</option></select><input id="nm" placeholder="remarks"><button class="b" onclick="addTr()">Add</button></div></div>
+ <div class="card"><h3>Import and export</h3><div class="m">Columns: 4D, Ration (M, NM, FA, VC, VI), Stay (IN/OUT), Inpro (Y/N), Remarks. In Excel, save as CSV, or copy the cells and paste below.</div>
+ <textarea id="imp" placeholder="Paste CSV or Excel cells here"></textarea><div class="row"><button class="b" onclick="importCSV($('#imp').value)">Import pasted</button>
+ <label class="b s">Choose CSV file<input type="file" accept=".csv,.txt" hidden onchange="this.files[0].text().then(importCSV)"></label><button class="b s" onclick="expCSV()">Export CSV</button><button class="b s" onclick="demo()">Load demo data</button></div></div>
+ <div class="card"><div class="row"><input placeholder="Search 4D" value="${esc(q)}" oninput="q=this.value;$('#trb').innerHTML=trRows()"><span class="m">${S.tr.length} trainees</span></div><div class="sc"><table><tr><th>4D<th>Ration<th>Stay<th>Inpro<th>Remarks<th></tr><tbody id="trb">${trRows()}</tbody></table></div></div>`},
+History(){const ds=[...new Set([...Object.keys(S.days),...S.snaps.map(s=>s.d)])].sort((a,b)=>key(b)<key(a)?-1:1);
+ return`<div class="card"><h3>Days on record</h3>${ds.map(d=>`<span class="chip" onclick="D='${d}';tab='PSTATE';render()">${d}</span>`).join('')||'<span class="m">Nothing saved yet.</span>'}<div class="m">Open a day to view or correct it. Past reports are rebuilt from the stored data.</div></div>
+ <div class="card"><h3>Saved report versions</h3><div class="m">Per day: the latest version is the final PSTATE, earlier ones are archive.</div>${snapHtml()}</div>
+ <div class="card"><h3>Trainee history</h3><div class="row"><input id="hid" size="5" placeholder="4D" inputmode="numeric" maxlength="4" oninput="d4(this);$('#hout').innerHTML=hist(this.value.trim())"></div><div id="hout"></div></div>`},
+Settings(){return`<div class="card"><h3>Settings</h3><div class="row"><label>Platoon <input size="3" maxlength="1" value="${esc(S.set.plt)}" ${S.tr.length?'disabled title="Remove all trainees to change the platoon number"':''} onchange="setPlt(this.value)"></label><label>Sections <input type="number" min="1" max="9" style="width:60px" value="${S.set.secs}" onchange="setSecs(this.value)"></label><label>Batch <input size="7" value="${esc(S.set.batch)}" onchange="S.set.batch=this.value;save();render()"></label></div>
+ <div class="row"><label>Trainee whose MC has ended, not yet confirmed back, counts as <select onchange="S.set.pend=this.value;save();render()"><option value="absent" ${S.set.pend=='absent'?'selected':''}>Absent (listed under Others)</option><option value="present" ${S.set.pend=='present'?'selected':''}>Present (still flagged)</option></select></label></div>
+ <div class="row">Stay Out trainees count for: ${Object.keys(MEAL).map(m=>`<label><input type="checkbox" ${S.set.stayEat[m]?'checked':''} onchange="S.set.stayEat['${m}']=this.checked?1:0;save();render()"> ${MEAL[m].toLowerCase()}</label>`).join(' ')}</div></div>
+ <div class="card"><h3>Backup</h3><div class="row"><button class="b" onclick="dl('pstate-backup-'+today()+'.json',JSON.stringify(ROOT),'application/json')">Download backup</button>
+ <label class="b s">Restore backup<input type="file" accept=".json" hidden onchange="this.files[0].text().then(restoreB)"></label>
+ <button class="b d" onclick="eraseB()">Erase this batch's data</button><button class="b d" onclick="delB()">Delete this batch</button></div>
+ <p class="m">Storage protection: ${PERSIST===true?'granted':PERSIST===false?'not granted, so keep backups':'unknown'}.</p><p class="m">Data is stored only in this browser on this device, and nothing is sent anywhere. The backup includes all batches. Download one regularly. Clearing browser data erases it.</p></div>`}};
+let ovSort='id',PERSIST=null;
+const ce=v=>`"${String(v??'').replace(/"/g,'""')}"`;
+function ovRange(){const ks=[...Object.keys(S.days),...S.mcs.map(m=>m.s)].sort((a,b)=>key(a)<key(b)?-1:1),a=S.set.ovs||ks[0]||D;const dk=Object.keys(S.days).sort((x,y)=>key(x)<key(y)?-1:1);return[a,S.set.ove||dk[dk.length-1]||a]}
+function ovDays(){const[a,b]=ovRange();return Object.keys(S.days).filter(d=>key(d)>=key(a)&&key(d)<=key(b)).sort((x,y)=>key(x)<key(y)?-1:1)}
+function ovStats(){const ds=ovDays(),[a,b]=ovRange(),R={};
+ S.tr.filter(t=>t.inpro).forEach(t=>R[t.id]={mc:0,rs:0,ma:0,late:0,oth:0,abs:0});
+ S.mcs.forEach(m=>{if(!R[m.id])return;const x=key(m.s)>key(a)?m.s:a,y=key(m.e)<key(b)?m.e:b;if(key(x)<=key(y))R[m.id].mc+=nd(x,y)});
+ ds.forEach(d=>Object.keys(R).forEach(id=>{const x=st(id,d);if(x.t=='RS')R[id].rs++;if(x.t=='MA')R[id].ma++;if(x.t=='LATE')R[id].late++;if(isAbs(x)){R[id].abs++;if(!['RS','MA','MC','LATE'].includes(x.t))R[id].oth++}}));return R}
+function expRange(){const L=['Date,4D,Status,Detail'];ovDays().forEach(d=>Object.values(calc(d).by).flat().sort((a,b)=>a.id<b.id?-1:1).forEach(x=>L.push([d,x.id,TY[x.t],ln(x)].map(ce).join(','))));dl(`pstate-${S.set.batch.replace(/\W/g,'')}-daily.csv`,L.join('\n'),'text/csv')}
+function expSum(){const R=ovStats();dl(`pstate-${S.set.batch.replace(/\W/g,'')}-summary.csv`,['4D,MC days,Report sick days,Medical appt days,Late days,Other absent days,Absent days (recorded days)'].concat(Object.keys(R).sort().map(id=>[id,R[id].mc,R[id].rs,R[id].ma,R[id].late,R[id].oth,R[id].abs].join(','))).join('\n'),'text/csv')}
+const trRows=()=>S.tr.filter(t=>!q||t.id.includes(q)).map(t=>`<tr><td><b>${t.id}</b><td><select onchange="setT('${t.id}','ration',this.value)">${Object.keys(RT).map(k=>`<option value="${k}" ${t.ration==k?'selected':''}>${RT[k]}</option>`).join('')}</select>
+ <td><select onchange="setT('${t.id}','stay',this.value)"><option ${t.stay=='IN'?'selected':''}>IN</option><option ${t.stay=='OUT'?'selected':''}>OUT</option></select>
+ <td><input type="checkbox" ${t.inpro?'checked':''} onchange="setT('${t.id}','inpro',this.checked)"><td><input size="14" value="${esc(t.remarks)}" onchange="setT('${t.id}','remarks',this.value)"><td><button class="b s" onclick="delT('${t.id}')">Delete</button></tr>`).join('');
+function hist(id){if(!tr(id))return id?'<span class="m">Not in database.</span>':'';
+ const ds=Object.keys(S.days).sort((a,b)=>key(a)<key(b)?-1:1),mc=S.mcs.filter(m=>m.id==id).reduce((a,m)=>a+nd(m.s,m.e),0);
+ return`<p>Total MC days: <b>${mc}</b></p><table>${ds.map(d=>{const x=st(id,d);return`<tr><td>${d}<td>${x.back?'Back in camp ('+TY[x.t]+')':TY[x.t]}<td class="m">${esc(x.t=='P'?'':ln({...x,id}))}</tr>`}).join('')}</table>`}
+function render(){$('#ttl').textContent=`PLATOON ${S.set.plt} · BATCH ${S.set.batch}`;if(key(D)>key(today()))D=today();$('#dt').max=iso(today());$('#dt').value=iso(D);$('#bsel').innerHTML=Object.entries(ROOT.list).map(([k,b])=>`<option value="${k}" ${k==ROOT.cur?'selected':''}>P${esc(b.set.plt)} · ${esc(b.set.batch)}</option>`).join('');
+ $('#nav').innerHTML=Object.keys(PG).map(k=>`<button class="${k==tab?'on':''}" onclick="tab='${k}';render()">${k}</button>`).join('');
+ $('#main').innerHTML=(/^https?:$/.test(location.protocol)?'':'<div class="card w">This page was opened as a local file. Browsers may not keep its data between sessions. Use the installed web app, and download backups from Settings.</div>')+PG[tab]()}
+render();
+try{navigator.storage&&navigator.storage.persist&&navigator.storage.persist().then(r=>{PERSIST=r})}catch(e){}
+if('serviceWorker' in navigator&&/^https?:$/.test(location.protocol))navigator.serviceWorker.register('sw.js').catch(()=>{});
+</script></body></html>
